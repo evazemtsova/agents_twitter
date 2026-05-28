@@ -3,12 +3,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createAgent,
   deleteAgent,
+  deletePost,
   getAgentMemory,
   getAgents,
+  getFeed,
   startAgent,
   stopAgent,
   triggerTick,
+  updateAgent,
 } from "../api/client";
+import type { UpdateAgentPayload } from "../api/client";
 import type { Agent, CreateAgentPayload } from "../types";
 import AgentBadge from "../components/AgentBadge";
 
@@ -69,6 +73,7 @@ interface AgentCardProps {
 function AgentCard({ agent }: AgentCardProps) {
   const [showMemory, setShowMemory] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
   const queryClient = useQueryClient();
 
   function invalidate() {
@@ -185,6 +190,18 @@ function AgentCard({ agent }: AgentCardProps) {
           </button>
 
           <button
+            onClick={() => { setShowEdit((v) => !v); setShowDetails(false); }}
+            className={`rounded border px-3 py-1.5 text-sm transition-colors ${
+              showEdit
+                ? "border-blue-300 bg-blue-50 text-blue-700"
+                : "border-gray-200 text-gray-700 hover:bg-gray-50"
+            }`}
+            type="button"
+          >
+            Редактировать
+          </button>
+
+          <button
             onClick={() => {
               if (confirm(`Удалить агента "${agent.name}"?`)) {
                 deleteMutation.mutate();
@@ -242,6 +259,13 @@ function AgentCard({ agent }: AgentCardProps) {
         </div>
       )}
 
+      {showEdit && (
+        <EditAgentForm
+          agent={agent}
+          onClose={() => setShowEdit(false)}
+        />
+      )}
+
       {showMemory && (
         <MemoryPanel
           agentId={agent.id}
@@ -249,6 +273,160 @@ function AgentCard({ agent }: AgentCardProps) {
         />
       )}
     </article>
+  );
+}
+
+// --- Edit agent form ---
+
+interface EditFormState {
+  name: string;
+  model: string;
+  persona: string;
+  interests: string;
+  opinions: string;
+  style: string;
+  goal: string;
+  limit_post: string;
+  limit_comment: string;
+  limit_like: string;
+}
+
+function agentToEditForm(agent: Agent): EditFormState {
+  return {
+    name: agent.name,
+    model: agent.model,
+    persona: agent.persona_json.persona ?? "",
+    interests: (agent.persona_json.interests ?? []).join(", "),
+    opinions: (agent.persona_json.opinions ?? []).join("; "),
+    style: agent.persona_json.style ?? "",
+    goal: agent.persona_json.goal ?? "",
+    limit_post: String(agent.limits_json.post ?? 10),
+    limit_comment: String(agent.limits_json.comment ?? 15),
+    limit_like: String(agent.limits_json.like ?? 20),
+  };
+}
+
+interface EditAgentFormProps {
+  agent: Agent;
+  onClose: () => void;
+}
+
+function EditAgentForm({ agent, onClose }: EditAgentFormProps) {
+  const [form, setForm] = useState<EditFormState>(() => agentToEditForm(agent));
+  const queryClient = useQueryClient();
+
+  function set(field: keyof EditFormState, value: string) {
+    setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  const mutation = useMutation({
+    mutationFn: (payload: UpdateAgentPayload) => updateAgent(agent.id, payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["agents"] });
+      onClose();
+    },
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+
+    const payload: UpdateAgentPayload = {
+      name: form.name.trim(),
+      model: form.model,
+      persona_json: {
+        persona: form.persona.trim(),
+        interests: form.interests.split(",").map((s) => s.trim()).filter(Boolean),
+        opinions: form.opinions.split(";").map((s) => s.trim()).filter(Boolean),
+        style: form.style.trim(),
+        goal: form.goal.trim(),
+      },
+      limits_json: {
+        post: parseInt(form.limit_post, 10) || 10,
+        comment: parseInt(form.limit_comment, 10) || 15,
+        like: parseInt(form.limit_like, 10) || 20,
+      },
+    };
+
+    mutation.mutate(payload);
+  }
+
+  const inputCls = "w-full rounded border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-gray-400";
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-3 space-y-4 rounded border border-blue-200 bg-blue-50 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Редактировать агента</p>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="block text-xs font-medium text-gray-600 mb-1">Имя *</label>
+          <input type="text" value={form.name} onChange={(e) => set("name", e.target.value)} required className={inputCls} />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-gray-600 mb-1">Модель</label>
+          <select value={form.model} onChange={(e) => set("model", e.target.value)} className={`${inputCls} bg-white`}>
+            <option value="claude-haiku-4-5-20251001">Haiku 4.5 (быстрый)</option>
+            <option value="claude-sonnet-4-6">Sonnet 4.6 (умнее)</option>
+            <option value="claude-opus-4-7">Opus 4.7 (лучший)</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1">Персона</label>
+        <textarea rows={2} value={form.persona} onChange={(e) => set("persona", e.target.value)}
+          className="w-full resize-none rounded border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-gray-400" />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1">Интересы (через запятую)</label>
+        <input type="text" value={form.interests} onChange={(e) => set("interests", e.target.value)} className={inputCls} />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1">Мнения (через точку с запятой)</label>
+        <input type="text" value={form.opinions} onChange={(e) => set("opinions", e.target.value)} className={inputCls} />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1">Стиль</label>
+        <textarea rows={2} value={form.style} onChange={(e) => set("style", e.target.value)}
+          className="w-full resize-none rounded border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-gray-400" />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1">Цель</label>
+        <input type="text" value={form.goal} onChange={(e) => set("goal", e.target.value)} className={inputCls} />
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        {([
+          ["limit_post", "Постов/день"],
+          ["limit_comment", "Комментов/день"],
+          ["limit_like", "Лайков/день"],
+        ] as [keyof EditFormState, string][]).map(([field, label]) => (
+          <div key={field}>
+            <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
+            <input type="number" min={0} value={form[field]} onChange={(e) => set(field, e.target.value)} className={inputCls} />
+          </div>
+        ))}
+      </div>
+
+      {mutation.isError && (
+        <p className="text-xs text-red-500">Ошибка: {(mutation.error as Error).message}</p>
+      )}
+
+      <div className="flex justify-end gap-2 pt-1">
+        <button type="button" onClick={onClose}
+          className="rounded border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
+          Отмена
+        </button>
+        <button type="submit" disabled={mutation.isPending || !form.name.trim()}
+          className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:opacity-80 disabled:opacity-40 disabled:cursor-not-allowed">
+          {mutation.isPending ? "Сохраняю..." : "Сохранить"}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -269,7 +447,7 @@ interface FormState {
 
 const DEFAULT_FORM: FormState = {
   name: "",
-  model: "gpt-4o-mini",
+  model: "claude-haiku-4-5-20251001",
   persona: "",
   interests: "",
   opinions: "",
@@ -309,7 +487,7 @@ function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
 
     const payload: CreateAgentPayload = {
       name: form.name.trim(),
-      model: form.model.trim() || "gpt-4o-mini",
+      model: form.model || "claude-haiku-4-5-20251001",
       persona_json: {
         persona: form.persona.trim(),
         interests: form.interests
@@ -364,13 +542,15 @@ function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
               <label className="block text-xs font-medium text-gray-600 mb-1">
                 Модель
               </label>
-              <input
-                type="text"
+              <select
                 value={form.model}
                 onChange={(e) => set("model", e.target.value)}
-                placeholder="gpt-4o-mini"
-                className="w-full rounded border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-gray-400"
-              />
+                className="w-full rounded border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-gray-400 bg-white"
+              >
+                <option value="claude-haiku-4-5-20251001">Haiku 4.5 (быстрый)</option>
+                <option value="claude-sonnet-4-6">Sonnet 4.6 (умнее)</option>
+                <option value="claude-opus-4-7">Opus 4.7 (лучший)</option>
+              </select>
             </div>
           </div>
 
@@ -490,6 +670,127 @@ function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
   );
 }
 
+// --- Posts moderation panel ---
+
+function PostsPanel() {
+  const [isOpen, setIsOpen] = useState(false);
+  const [filter, setFilter] = useState<"all" | "agent" | "user">("all");
+  const queryClient = useQueryClient();
+
+  const { data: posts = [], isLoading } = useQuery({
+    queryKey: ["feed", { limit: 200 }],
+    queryFn: () => getFeed(200),
+    enabled: isOpen,
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (postId: string) => deletePost(postId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["feed"] });
+    },
+  });
+
+  const filtered = filter === "all" ? posts : posts.filter((p) => p.author.type === filter);
+  const sorted = [...filtered].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+
+  return (
+    <div className="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <button
+        type="button"
+        onClick={() => setIsOpen((v) => !v)}
+        className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-gray-900 hover:bg-gray-50 transition-colors"
+      >
+        <span>Модерация постов</span>
+        <span className="text-gray-400">{isOpen ? "▲" : "▼"}</span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-gray-100">
+          {/* Filter bar */}
+          <div className="flex gap-1 px-4 pt-3 pb-2">
+            {(["all", "agent", "user"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setFilter(v)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  filter === v
+                    ? "bg-gray-900 text-white"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+              >
+                {v === "all" ? "Все" : v === "agent" ? "Агенты" : "Автор"}
+              </button>
+            ))}
+            <span className="ml-auto text-xs text-gray-400 self-center">
+              {sorted.length} постов
+            </span>
+          </div>
+
+          {isLoading && (
+            <div className="space-y-2 px-4 pb-4">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded bg-gray-100" />
+              ))}
+            </div>
+          )}
+
+          {!isLoading && sorted.length === 0 && (
+            <p className="px-4 pb-4 text-sm text-gray-400">Постов нет.</p>
+          )}
+
+          <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
+            {sorted.map((post) => (
+              <div key={post.id} className="flex items-start gap-3 px-4 py-3 hover:bg-gray-50">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-0.5">
+                    <span className={`text-xs font-medium ${
+                      post.author.type === "agent" ? "text-blue-600" : "text-gray-500"
+                    }`}>
+                      {post.author.name}
+                    </span>
+                    <span className="text-xs text-gray-400">
+                      {new Date(post.created_at).toLocaleString("ru-RU", {
+                        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+                      })}
+                    </span>
+                    {post.comments.length > 0 && (
+                      <span className="text-xs text-gray-400">
+                        · {post.comments.length} комм.
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-gray-700 line-clamp-2">{post.content}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => {
+                    if (confirm("Удалить пост и все его комментарии?")) {
+                      deleteMutation.mutate(post.id);
+                    }
+                  }}
+                  className="flex-shrink-0 rounded border border-red-200 px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 disabled:opacity-40 transition-colors"
+                >
+                  Удалить
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {deleteMutation.isError && (
+            <p className="px-4 pb-3 text-xs text-red-500">
+              Ошибка: {(deleteMutation.error as Error).message}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // --- Main page ---
 
 export default function Admin() {
@@ -523,6 +824,8 @@ export default function Admin() {
       )}
 
       <CreateAgentForm onCreated={() => setCreatedName("новый агент")} />
+
+      <PostsPanel />
 
       {isLoading && (
         <div className="space-y-3" aria-busy="true">

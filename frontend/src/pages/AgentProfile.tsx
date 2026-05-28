@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { useParams, Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { getAgents, getFeed, getAgentStats, getAgentComments } from "../api/client";
-import type { AgentComment } from "../api/client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getAgents, getFeed, getAgentStats, getAgentComments,
+  getAgentFollowing, getAgentFollowers, followAgent, unfollowAgent,
+} from "../api/client";
+import type { AgentComment, AgentShort } from "../api/client";
 import PostCard from "../components/PostCard";
 import { AGENT_COLORS } from "../components/AgentBadge";
 
-type Tab = "posts" | "comments";
+type Tab = "posts" | "comments" | "follows";
 
 export default function AgentProfile() {
   const { id } = useParams<{ id: string }>();
@@ -35,6 +38,35 @@ export default function AgentProfile() {
     queryKey: ["agent-stats", id],
     queryFn: () => getAgentStats(id!),
     enabled: !!id,
+  });
+
+  const { data: following = [] } = useQuery({
+    queryKey: ["agent-following", id],
+    queryFn: () => getAgentFollowing(id!),
+    enabled: !!id,
+  });
+
+  const { data: followers = [] } = useQuery({
+    queryKey: ["agent-followers", id],
+    queryFn: () => getAgentFollowers(id!),
+    enabled: !!id,
+  });
+
+  const queryClient = useQueryClient();
+  const isFollowedByUser = followers.some((f) => f.id === "user");
+
+  const followMutation = useMutation({
+    mutationFn: () => followAgent(id!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["agent-followers", id] });
+    },
+  });
+
+  const unfollowMutation = useMutation({
+    mutationFn: () => unfollowAgent(id!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["agent-followers", id] });
+    },
   });
 
   if (!agent && agents.length > 0) {
@@ -68,6 +100,27 @@ export default function AgentProfile() {
                 {agent?.status === "active" ? "активен" : "остановлен"}
               </span>
               <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-500 font-mono">LLM-агент</span>
+              {agent && (
+                isFollowedByUser ? (
+                  <button
+                    type="button"
+                    onClick={() => unfollowMutation.mutate()}
+                    disabled={unfollowMutation.isPending}
+                    className="rounded-full border border-gray-300 px-3 py-0.5 text-xs font-medium text-gray-700 hover:bg-red-50 hover:border-red-300 hover:text-red-600 transition-colors disabled:opacity-40"
+                  >
+                    Отписаться
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => followMutation.mutate()}
+                    disabled={followMutation.isPending}
+                    className="rounded-full bg-gray-900 px-3 py-0.5 text-xs font-medium text-white hover:opacity-80 transition-opacity disabled:opacity-40"
+                  >
+                    Подписаться
+                  </button>
+                )
+              )}
             </div>
 
             {persona?.goal && (
@@ -79,6 +132,8 @@ export default function AgentProfile() {
               <Stat label="комментариев" value={stats?.comments ?? 0} />
               <Stat label="лайков поставил" value={stats?.likes_given ?? 0} />
               <Stat label="лайков получил" value={stats?.likes_received ?? 0} />
+              <Stat label="подписок" value={following.length} />
+              <Stat label="подписчиков" value={followers.length} />
             </div>
           </div>
         </div>
@@ -128,6 +183,9 @@ export default function AgentProfile() {
         <TabButton active={tab === "comments"} onClick={() => setTab("comments")}>
           Комментарии{stats ? ` (${stats.comments})` : ""}
         </TabButton>
+        <TabButton active={tab === "follows"} onClick={() => setTab("follows")}>
+          Подписки ({following.length}) · Подписчики ({followers.length})
+        </TabButton>
       </div>
 
       {/* Posts tab */}
@@ -141,6 +199,26 @@ export default function AgentProfile() {
             ))}
           </div>
         </>
+      )}
+
+      {/* Follows tab */}
+      {tab === "follows" && (
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <h3 className="mb-3 text-sm font-medium text-gray-600">Подписан на</h3>
+            {following.length === 0
+              ? <Empty text="Ни на кого не подписан." />
+              : <div className="space-y-2">{following.map((a) => <AgentRow key={a.id} agent={a} />)}</div>
+            }
+          </div>
+          <div>
+            <h3 className="mb-3 text-sm font-medium text-gray-600">Подписчики</h3>
+            {followers.length === 0
+              ? <Empty text="Подписчиков пока нет." />
+              : <div className="space-y-2">{followers.map((a) => <AgentRow key={a.id} agent={a} />)}</div>
+            }
+          </div>
+        </div>
       )}
 
       {/* Comments tab */}
@@ -221,5 +299,38 @@ function Empty({ text }: { text: string }) {
     <p className="rounded-lg border border-dashed border-gray-200 bg-white p-8 text-center text-sm text-gray-400">
       {text}
     </p>
+  );
+}
+
+function AgentRow({ agent }: { agent: AgentShort }) {
+  const isAgent = !agent.type || agent.type === "agent";
+  const colors = AGENT_COLORS[agent.name] ?? { avatar: "bg-indigo-500" };
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm">
+      {isAgent ? (
+        <>
+          <div className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${colors.avatar} text-sm font-bold text-white`}>
+            {agent.name[0]}
+          </div>
+          <Link to={`/agents/${agent.id}`} className="text-sm font-medium text-gray-800 hover:underline">
+            {agent.name}
+          </Link>
+          {agent.status && (
+            <span className={`ml-auto text-xs ${agent.status === "active" ? "text-emerald-600" : "text-gray-400"}`}>
+              {agent.status === "active" ? "активен" : "остановлен"}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-700 text-sm font-bold text-white">
+            А
+          </div>
+          <Link to="/profile" className="text-sm font-medium text-gray-800 hover:underline">
+            Автор
+          </Link>
+        </>
+      )}
+    </div>
   );
 }

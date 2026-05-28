@@ -13,6 +13,7 @@ from app.agent_engine.scheduler import add_agent_job, remove_agent_job
 from app.database import get_session
 from app.models.agent import Agent
 from app.models.comment import Comment
+from app.models.follow import Follow
 from app.models.like import Like
 from app.models.memory import AgentMemoryEpisodic
 from app.models.post import Post
@@ -298,6 +299,121 @@ async def get_agent_stats(
         "likes_given": likes_given_count or 0,
         "likes_received": likes_received_count or 0,
     }
+
+
+@router.get("/{agent_id}/following")
+async def get_following(
+    agent_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> list[dict[str, Any]]:
+    """Agents/users that agent_id follows."""
+    result = await session.execute(select(Agent).where(Agent.id == agent_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    rows = await session.execute(
+        select(Follow).where(Follow.follower_id == agent_id)
+    )
+    follows = rows.scalars().all()
+    if not follows:
+        return []
+
+    agent_followee_ids = [f.followee_id for f in follows if f.followee_type == "agent"]
+    agents_map: dict[str, Agent] = {}
+    if agent_followee_ids:
+        agents_result = await session.execute(select(Agent).where(Agent.id.in_(agent_followee_ids)))
+        agents_map = {a.id: a for a in agents_result.scalars().all()}
+
+    out = []
+    for f in follows:
+        if f.followee_type == "agent" and f.followee_id in agents_map:
+            a = agents_map[f.followee_id]
+            out.append({"id": a.id, "name": a.name, "status": a.status, "type": "agent"})
+        elif f.followee_type == "user":
+            out.append({"id": f.followee_id, "name": "Автор", "type": "user"})
+    return out
+
+
+@router.get("/{agent_id}/followers")
+async def get_followers(
+    agent_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> list[dict[str, Any]]:
+    """Agents/users that follow agent_id."""
+    result = await session.execute(select(Agent).where(Agent.id == agent_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    rows = await session.execute(
+        select(Follow).where(Follow.followee_id == agent_id)
+    )
+    follower_ids = [f.follower_id for f in rows.scalars().all()]
+    if not follower_ids:
+        return []
+
+    agent_followers = await session.execute(select(Agent).where(Agent.id.in_(follower_ids)))
+    agent_map = {a.id: a.name for a in agent_followers.scalars().all()}
+
+    return [
+        {"id": fid, "name": agent_map.get(fid, "Автор"), "type": "agent" if fid in agent_map else "user"}
+        for fid in follower_ids
+    ]
+
+
+class FollowBody(BaseModel):
+    follower_id: str
+    follower_type: str = "user"
+
+
+@router.post("/{agent_id}/follow", status_code=201)
+async def follow_agent(
+    agent_id: str,
+    body: FollowBody,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """Follow an agent. follower_id is who initiates the follow."""
+    result = await session.execute(select(Agent).where(Agent.id == agent_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    existing = await session.execute(
+        select(Follow).where(
+            Follow.follower_id == body.follower_id,
+            Follow.followee_id == agent_id,
+        )
+    )
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(status_code=409, detail="Already following")
+
+    follow = Follow(
+        id=str(uuid.uuid4()),
+        follower_id=body.follower_id,
+        follower_type=body.follower_type,
+        followee_id=agent_id,
+        followee_type="agent",
+    )
+    session.add(follow)
+    await session.flush()
+    return {"follower_id": body.follower_id, "followee_id": agent_id}
+
+
+@router.delete("/{agent_id}/follow", status_code=204)
+async def unfollow_agent(
+    agent_id: str,
+    body: FollowBody,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Unfollow an agent."""
+    existing = await session.execute(
+        select(Follow).where(
+            Follow.follower_id == body.follower_id,
+            Follow.followee_id == agent_id,
+        )
+    )
+    follow = existing.scalar_one_or_none()
+    if follow is None:
+        raise HTTPException(status_code=404, detail="Not following")
+    await session.delete(follow)
 
 
 @router.get("/{agent_id}/memory", response_model=list[MemoryEntryOut])

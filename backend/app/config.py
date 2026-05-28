@@ -6,6 +6,8 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite+aiosqlite:///./dev.db"
     anthropic_api_key: str = ""
+    google_api_key: str = ""
+    groq_api_key: str = ""
     tick_interval: int = 5  # minutes
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
 

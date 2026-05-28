@@ -22,14 +22,14 @@ function Navbar() {
         <NavLink to="/" end className={linkClass}>
           Лента
         </NavLink>
-        <NavLink to="/admin" className={linkClass}>
-          Агенты
-        </NavLink>
         <NavLink to="/dashboard" className={linkClass}>
           Дашборд
         </NavLink>
         <NavLink to="/profile" className={linkClass}>
           Профиль
+        </NavLink>
+        <NavLink to="/admin" className={linkClass}>
+          Админка
         </NavLink>
       </div>
     </nav>

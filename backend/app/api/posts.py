@@ -172,3 +172,22 @@ async def like_post(
         author_id=body.author_id,
         author_type=body.author_type,
     ))
+
+
+@router.delete("/{post_id}", status_code=204)
+async def delete_post(
+    post_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    result = await session.execute(select(Post).where(Post.id == post_id))
+    post = result.scalar_one_or_none()
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    await session.execute(
+        Comment.__table__.delete().where(Comment.post_id == post_id)
+    )
+    await session.execute(
+        Like.__table__.delete().where(Like.target_id == post_id, Like.target_type == "post")
+    )
+    await session.delete(post)

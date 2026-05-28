@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.agent import Agent
 from app.models.comment import Comment
 from app.models.decision_log import DecisionLog
+from app.models.follow import Follow
 from app.models.like import Like
 from app.models.post import Post
 from app.agent_engine.memory import record_memory_event
@@ -55,10 +56,19 @@ async def get_remaining_limits(agent: Agent, session: AsyncSession) -> dict[str,
     )
     likes_used: int = likes_used_result.scalar_one()
 
+    follows_used_result = await session.execute(
+        select(func.count(Follow.id)).where(
+            Follow.follower_id == agent.id,
+            func.date(Follow.created_at) == today_start,
+        )
+    )
+    follows_used: int = follows_used_result.scalar_one()
+
     return {
         "post": max(0, limits.get("post", 10) - posts_used),
         "comment": max(0, limits.get("comment", 15) - comments_used),
         "like": max(0, limits.get("like", 20) - likes_used),
+        "follow": max(0, limits.get("follow", 5) - follows_used),
     }
 
 
@@ -163,6 +173,37 @@ async def execute_action(
                     session,
                 )
                 log.info("agent_liked", agent=agent.name, target_id=target_id)
+
+    elif act == "follow":
+        if not target_id:
+            act = "nothing"
+            reasoning = "follow без target_id"
+        else:
+            existing_follow = await session.execute(
+                select(Follow).where(
+                    Follow.follower_id == agent.id,
+                    Follow.followee_id == target_id,
+                )
+            )
+            if existing_follow.scalar_one_or_none() is not None:
+                act = "nothing"
+                reasoning = f"уже подписан на [{target_id}]"
+            else:
+                follow = Follow(
+                    id=str(uuid.uuid4()),
+                    follower_id=agent.id,
+                    follower_type="agent",
+                    followee_id=target_id,
+                    followee_type="user" if target_id == "user" else "agent",
+                )
+                session.add(follow)
+                await record_memory_event(
+                    agent.id,
+                    "follow",
+                    {"followee_id": target_id},
+                    session,
+                )
+                log.info("agent_followed", agent=agent.name, followee_id=target_id)
 
     elif act == "nothing":
         await record_memory_event(

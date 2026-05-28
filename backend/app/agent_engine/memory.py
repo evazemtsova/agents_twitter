@@ -28,6 +28,54 @@ async def get_episodic_memory(
     return [_format_memory_entry(m) for m in rows]
 
 
+async def get_agent_context(
+    agent_id: str, session: AsyncSession, n: int = 30
+) -> dict:
+    """
+    Return structured context for anti-repetition:
+    - commented_post_ids: set of post IDs already commented by this agent (recent)
+    - recent_content: last 5 own post/comment content snippets for topic detection
+    - consecutive_comments: how many consecutive comments without a post
+    """
+    result = await session.execute(
+        select(AgentMemoryEpisodic)
+        .where(AgentMemoryEpisodic.agent_id == agent_id)
+        .order_by(AgentMemoryEpisodic.created_at.desc())
+        .limit(n)
+    )
+    rows = result.scalars().all()
+
+    commented_post_ids: set[str] = set()
+    recent_content: list[str] = []
+    consecutive_comments = 0
+    found_post = False
+
+    for row in rows:
+        ev = row.event_json
+        if row.event_type == "comment":
+            pid = ev.get("post_id")
+            if pid:
+                commented_post_ids.add(pid)
+            if not found_post:
+                consecutive_comments += 1
+            if len(recent_content) < 5:
+                content = ev.get("content", "")[:60]
+                if content:
+                    recent_content.append(content)
+        elif row.event_type == "post":
+            found_post = True
+            if len(recent_content) < 5:
+                content = ev.get("content", "")[:60]
+                if content:
+                    recent_content.append(content)
+
+    return {
+        "commented_post_ids": commented_post_ids,
+        "recent_content": recent_content,
+        "consecutive_comments": consecutive_comments,
+    }
+
+
 def _format_memory_entry(m: AgentMemoryEpisodic) -> str:
     ts = m.created_at.strftime("%H:%M %d.%m")
     ev = m.event_json

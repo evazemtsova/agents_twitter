@@ -8,13 +8,14 @@ import uuid
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent_engine.actions import execute_action, get_remaining_limits
 from app.agent_engine.decision import decide
-from app.agent_engine.memory import build_working_memory, get_episodic_memory
+from app.agent_engine.memory import build_working_memory, get_episodic_memory, get_agent_context
 from app.models.agent import Agent
 from app.models.comment import Comment
+from app.models.follow import Follow
 from app.models.like import Like
 from app.models.post import Post
 
@@ -141,6 +142,33 @@ async def run_tick(agent_id: str, session: AsyncSession) -> dict[str, Any]:
     feed = await fetch_feed(session)
     episodic = await get_episodic_memory(agent_id, session, n=20)
     working_memory = build_working_memory(episodic)
+    agent_ctx = await get_agent_context(agent_id, session, n=30)
+
+    # Count agent's own posts today to nudge posting if sparse
+    from datetime import date
+    today = date.today().isoformat()
+    posts_today_result = await session.execute(
+        select(func.count(Post.id)).where(
+            Post.author_id == agent_id,
+            func.date(Post.created_at) == today,
+        )
+    )
+    posts_today: int = posts_today_result.scalar_one() or 0
+
+    # Load all other agents for follow decisions
+    other_agents_result = await session.execute(
+        select(Agent).where(Agent.id != agent_id, Agent.status == "active")
+    )
+    other_agents = [
+        {"id": a.id, "name": a.name}
+        for a in other_agents_result.scalars().all()
+    ]
+
+    # Load who this agent already follows
+    following_result = await session.execute(
+        select(Follow.followee_id).where(Follow.follower_id == agent_id)
+    )
+    following_ids: set[str] = {row for row in following_result.scalars().all()}
 
     persona: dict[str, Any] = dict(agent.persona_json)
     persona["name"] = agent.name
@@ -151,9 +179,15 @@ async def run_tick(agent_id: str, session: AsyncSession) -> dict[str, Any]:
         memory=working_memory,
         remaining=remaining,
         model=agent.model,
+        posts_today=posts_today,
+        other_agents=other_agents,
+        following_ids=following_ids,
+        commented_post_ids=agent_ctx["commented_post_ids"],
+        recent_content=agent_ctx["recent_content"],
+        consecutive_comments=agent_ctx["consecutive_comments"],
     )
 
-    # Guard: target_id must exist in the current feed
+    # Guard: comment/like target must exist in the current feed
     if action["action"] in ("comment", "like") and action.get("target_id"):
         feed_ids = {p["id"] for p in feed}
         if action["target_id"] not in feed_ids:
@@ -168,6 +202,22 @@ async def run_tick(agent_id: str, session: AsyncSession) -> dict[str, Any]:
                 "target_id": None,
                 "content": None,
                 "reasoning": "target_id не найден в текущей ленте",
+            }
+
+    # Guard: follow target must be a known agent or "user", not already followed
+    if action["action"] == "follow" and action.get("target_id"):
+        known_agent_ids = {a["id"] for a in other_agents} | {"user"}
+        if action["target_id"] not in known_agent_ids or action["target_id"] in following_ids:
+            log.warning(
+                "invalid_follow_target",
+                agent=agent.name,
+                target_id=action["target_id"],
+            )
+            action = {
+                "action": "nothing",
+                "target_id": None,
+                "content": None,
+                "reasoning": "follow target недействителен или уже отслеживается",
             }
 
     await execute_action(

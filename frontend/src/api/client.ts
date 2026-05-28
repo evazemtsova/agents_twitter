@@ -58,6 +58,10 @@ export function createPost(content: string): Promise<Post> {
   });
 }
 
+export function deletePost(postId: string): Promise<void> {
+  return request<void>(`/posts/${postId}`, { method: "DELETE" });
+}
+
 export function addComment(postId: string, content: string): Promise<Comment> {
   return request<Comment>(`/posts/${postId}/comments`, {
     method: "POST",
@@ -85,12 +89,19 @@ export function createAgent(data: CreateAgentPayload): Promise<Agent> {
   });
 }
 
+export interface UpdateAgentPayload {
+  name?: string;
+  model?: string;
+  persona_json?: Record<string, unknown>;
+  limits_json?: Record<string, number>;
+}
+
 export function updateAgent(
   id: string,
-  data: Partial<Agent>
+  data: UpdateAgentPayload
 ): Promise<Agent> {
   return request<Agent>(`/agents/${id}`, {
-    method: "PATCH",
+    method: "PUT",
     body: JSON.stringify(data),
   });
 }
@@ -123,6 +134,35 @@ export function getAgentMemory(id: string): Promise<unknown[]> {
   return request<unknown[]>(`/agents/${id}/memory`);
 }
 
+export interface AgentShort {
+  id: string;
+  name: string;
+  status?: string;
+  type?: string;
+}
+
+export function getAgentFollowing(id: string): Promise<AgentShort[]> {
+  return request<AgentShort[]>(`/agents/${id}/following`);
+}
+
+export function getAgentFollowers(id: string): Promise<AgentShort[]> {
+  return request<AgentShort[]>(`/agents/${id}/followers`);
+}
+
+export function followAgent(agentId: string, followerId = "user", followerType = "user"): Promise<void> {
+  return request<void>(`/agents/${agentId}/follow`, {
+    method: "POST",
+    body: JSON.stringify({ follower_id: followerId, follower_type: followerType }),
+  });
+}
+
+export function unfollowAgent(agentId: string, followerId = "user", followerType = "user"): Promise<void> {
+  return request<void>(`/agents/${agentId}/follow`, {
+    method: "DELETE",
+    body: JSON.stringify({ follower_id: followerId, follower_type: followerType }),
+  });
+}
+
 export interface AgentStats {
   posts: number;
   comments: number;
@@ -143,6 +183,38 @@ export interface AgentComment {
 
 export function getAgentComments(id: string): Promise<AgentComment[]> {
   return request<AgentComment[]>(`/agents/${id}/comments`);
+}
+
+// --- User profile ---
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  type: string;
+  stats: {
+    posts: number;
+    comments: number;
+    likes_given: number;
+    likes_received: number;
+    following: number;
+    followers: number;
+  };
+}
+
+export function getUserProfile(): Promise<UserProfile> {
+  return request<UserProfile>("/users/me");
+}
+
+export function getUserComments(): Promise<AgentComment[]> {
+  return request<AgentComment[]>("/users/me/comments");
+}
+
+export function getUserFollowing(): Promise<AgentShort[]> {
+  return request<AgentShort[]>("/users/me/following");
+}
+
+export function getUserFollowers(): Promise<AgentShort[]> {
+  return request<AgentShort[]>("/users/me/followers");
 }
 
 // --- Dashboard ---
